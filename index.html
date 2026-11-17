@@ -211,7 +211,7 @@ const db = firebase.database();
 // ══════════════════════════════════════════
 let lang = 'fr';
 let isAdmin = false;
-const ADMIN_PWD = '16/11/1968';
+const ADMIN_PWD = '1968';
 let CP = 'db';
 let appReady = false;
 
@@ -228,7 +228,7 @@ let DATA = {
 // ══════════════════════════════════════════
 // FIREBASE SYNC — écoute temps réel
 // ══════════════════════════════════════════
-const REFS = ['effectif','mouvements','naissances','depenses','ventes','capital','historique_capital','notes'];
+const REFS = ['effectif','mouvements','naissances','depenses','ventes','capital','notes'];
 let loaded = {};
 REFS.forEach(k => { loaded[k] = false; });
 
@@ -482,17 +482,21 @@ function buildCapitalHist(){
     const color=h.type==='ajout'?'var(--green)':'var(--red)';
     rows+=`<tr><td>${h.id}</td><td>${h.date}</td>`;
     rows+=`<td><span class="badge ${typeClass[h.type]||'bx'}">${typeLabel[h.type]||h.type}</span></td>`;
+    rows+=`<td style="text-align:right">${fn(h.avant||0)}</td>`;
     rows+=`<td style="text-align:right;font-weight:600;color:${color}">${signe}${fn(h.montant||0)}</td>`;
+    rows+=`<td style="text-align:right;font-weight:600">${fn(h.apres||0)}</td>`;
     rows+=`<td style="font-size:11px;color:var(--text2)">${h.obs||'—'}</td>`;
     rows+=`<td>${adminBtn('delCapHist',h.id)}</td></tr>`;
   });
   const title=lang==='fr'?'Historique du capital':'سجل رأس المال';
   const th1=lang==='fr'?'Type':'النوع';
-  const th3=lang==='fr'?'Montant':'المبلغ';
+  const th2=lang==='fr'?'Avant':'قبل';
+  const th3=lang==='fr'?'Mouvement':'الحركة';
+  const th4=lang==='fr'?'Après':'بعد';
   return '<div class="card"><div class="card-hd"><span class="card-tt"><i class="ti ti-history"></i> '+title+'</span></div>'
     +'<div class="tblwrap"><table><thead><tr><th>N°</th><th>Date</th><th>'+th1+'</th>'
-    +'<th style="text-align:right">'+th3+'</th>'
-    +'<th>Motif</th><th></th></tr></thead>'
+    +'<th style="text-align:right">'+th2+'</th><th style="text-align:right">'+th3+'</th>'
+    +'<th style="text-align:right">'+th4+'</th><th>Motif</th><th></th></tr></thead>'
     +'<tbody>'+rows+'</tbody></table></div></div>';
 }
 
@@ -1160,3 +1164,4 @@ function toggleLang(){
 </script>
 </body>
 </html>
+
