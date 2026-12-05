@@ -223,12 +223,13 @@ let DATA = {
   ventes: [],
   capital: 340000,
   historique_capital: [],
+  bascules: {},
 };
 
 // ══════════════════════════════════════════
 // FIREBASE SYNC — écoute temps réel
 // ══════════════════════════════════════════
-const REFS = ['effectif','mouvements','naissances','depenses','ventes','capital','notes'];
+const REFS = ['effectif','mouvements','naissances','depenses','ventes','capital','historique_capital','bascules','notes'];
 let loaded = {};
 REFS.forEach(k => { loaded[k] = false; });
 
@@ -242,10 +243,12 @@ REFS.forEach(key => {
     } else {
       if (key === 'effectif') DATA[key] = {mPlus:0,fPlus:0,mMoins:0,fMoins:0};
       else if (key === 'capital') DATA[key] = 340000;
+      else if (key === 'bascules') DATA[key] = {};
       else DATA[key] = [];
     }
     loaded[key] = true;
     if (allLoaded()) {
+      autoBasculement();
       if (!appReady) {
         appReady = true;
         go('db');
@@ -255,6 +258,78 @@ REFS.forEach(key => {
     }
   });
 });
+
+// ══════════════════════════════════════════
+// AUTO-BASCULEMENT -6 mois → +6 mois
+// ══════════════════════════════════════════
+function autoBasculement() {
+  const naissances = toArr(DATA.naissances);
+  const ventes = toArr(DATA.ventes);
+  const today = new Date();
+
+  // Portées déjà basculées (stockées dans Firebase pour ne pas retraiter)
+  const deja = DATA.bascules || {};  // {porteeId: true}
+
+  const nouvBascules = {...deja};
+  // Collecte des portées à basculer
+  const aBasculer = [];
+
+  naissances.forEach(p => {
+    if (!p.date || deja[p.id]) return;
+    const dateNais = new Date(p.date);
+    if (isNaN(dateNais)) return;
+    const diffMois = (today - dateNais) / (1000 * 60 * 60 * 24 * 30.4375);
+    if (diffMois < 6) return;
+
+    const nesM = p.m || 0;
+    const nesF = p.f || 0;
+    const mortsTotal = p.mort || 0;
+    const totalNes = nesM + nesF;
+    const mortsM = totalNes > 0 ? Math.round(mortsTotal * nesM / totalNes) : 0;
+    const mortsF = mortsTotal - mortsM;
+    // Agneaux vivants de cette portée = nés − morts
+    // (les ventes ont déjà décrémenté mMoins/fMoins en temps réel)
+    aBasculer.push({id: p.id, vivM: Math.max(0, nesM - mortsM), vivF: Math.max(0, nesF - mortsF)});
+  });
+
+  if (aBasculer.length === 0) return;
+
+  // Mise à jour effectif — plafonner par ce qui reste dans −6 mois
+  const e = {...(DATA.effectif || {mPlus:0,fPlus:0,mMoins:0,fMoins:0})};
+  let curMoins = e.mMoins || 0;
+  let curFMoins = e.fMoins || 0;
+  let deltaM = 0, deltaF = 0;
+
+  aBasculer.forEach(b => {
+    const dm = Math.min(b.vivM, curMoins);
+    const df = Math.min(b.vivF, curFMoins);
+    curMoins -= dm;
+    curFMoins -= df;
+    deltaM += dm;
+    deltaF += df;
+    nouvBascules[b.id] = true;
+  });
+
+  if (deltaM === 0 && deltaF === 0) {
+    // Marquer quand même pour ne pas boucler indéfiniment
+    aBasculer.forEach(b => { nouvBascules[b.id] = true; });
+    save('bascules', nouvBascules);
+    return;
+  }
+
+  e.mMoins = curMoins;
+  e.fMoins = curFMoins;
+  e.mPlus  = (e.mPlus  || 0) + deltaM;
+  e.fPlus  = (e.fPlus  || 0) + deltaF;
+
+  DATA.effectif = e;
+  DATA.bascules = nouvBascules;
+
+  save('effectif', e);
+  save('bascules', nouvBascules);
+
+  console.log(`[OMAR] Auto-basculement : +${deltaM}M +${deltaF}F passés en +6 mois`);
+}
 
 function save(key, val) {
   db.ref('omar/' + key).set(val);
@@ -614,9 +689,10 @@ const PAGES = {
         <div class="card-hd"><span class="card-tt">🐑 -6 mois</span><span style="font-size:20px;font-weight:700;color:var(--blue)">${totalMoins}</span></div>
         <table><thead><tr><th></th><th style="text-align:center">${lang==='fr'?'Mâles':'ذكور'}</th><th style="text-align:center">${lang==='fr'?'Femelles':'إناث'}</th><th style="text-align:center">Total</th></tr></thead>
         <tbody><tr><td>-6 mois</td><td style="text-align:center;font-size:20px;font-weight:700;color:var(--blue)">${e.mMoins||0}</td><td style="text-align:center;font-size:20px;font-weight:700;color:var(--green)">${e.fMoins||0}</td><td style="text-align:center;font-size:20px;font-weight:700">${totalMoins}</td></tr></tbody></table>
-        ${isAdmin?`<div style="display:flex;gap:8px;padding:12px">
+        ${isAdmin?`<div style="display:flex;gap:8px;padding:12px;flex-wrap:wrap">
           <button class="btn-p" style="flex:1;font-size:11px" onclick="addMvt('moins6')"><i class="ti ti-plus"></i> ${lang==='fr'?'Ajouter':'إضافة'}</button>
           <button class="btn-p" style="flex:1;font-size:11px;background:var(--red)" onclick="retireMvt('moins6')"><i class="ti ti-minus"></i> ${lang==='fr'?'Retirer':'إزالة'}</button>
+          <button class="btn-p" style="flex:1;font-size:11px;background:var(--amber)" onclick="basculerManuel()"><i class="ti ti-arrow-up"></i> ${lang==='fr'?'Basculer en +6 mois':'تحويل إلى +6 أشهر'}</button>
         </div>`:''}
       </div>
     </div>
@@ -912,6 +988,39 @@ function svMvt(tranche,sign){
   save('mouvements',mvts);
   cm();
 }
+function basculerManuel(){
+  if(!isAdmin)return;
+  const e=DATA.effectif||{mPlus:0,fPlus:0,mMoins:0,fMoins:0};
+  om(lang==='fr'?'Basculer en +6 mois':'تحويل إلى +6 أشهر',
+    `<p style="font-size:12px;color:var(--text2);margin-bottom:12px">${lang==='fr'?'Pour les agneaux achetés avec leur mère qui atteignent 6 mois. Indiquez le nombre à transférer de −6 mois vers +6 mois.':'للحملان المشتراة مع أمهاتها والتي بلغت 6 أشهر.'}</p>
+    <div class="fgrid">
+      <div class="fgroup"><label>${lang==='fr'?'Mâles à basculer':'ذكور للتحويل'} (max ${e.mMoins||0})</label><input type="number" id="bc_m" value="0" min="0" max="${e.mMoins||0}"></div>
+      <div class="fgroup"><label>${lang==='fr'?'Femelles à basculer':'إناث للتحويل'} (max ${e.fMoins||0})</label><input type="number" id="bc_f" value="0" min="0" max="${e.fMoins||0}"></div>
+      <div class="fgroup full"><label>${lang==='fr'?'Observation':'ملاحظة'}</label><input type="text" id="bc_o" placeholder="${lang==='fr'?'Ex : agneaux achetés en octobre':'مثال: حملان مشتراة في أكتوبر'}"></div>
+    </div>`,
+    `<button class="btn-s" onclick="cm()"><i class="ti ti-x"></i> ${T('cancel')}</button><button class="btn-p" style="background:var(--amber)" onclick="svBasculerManuel()"><i class="ti ti-arrow-up"></i> ${lang==='fr'?'Basculer':'تحويل'}</button>`);
+}
+function svBasculerManuel(){
+  const dm=Math.max(0,parseInt(document.getElementById('bc_m').value)||0);
+  const df=Math.max(0,parseInt(document.getElementById('bc_f').value)||0);
+  if(dm===0&&df===0){cm();return;}
+  const e={...DATA.effectif};
+  e.mMoins=Math.max(0,(e.mMoins||0)-dm);
+  e.fMoins=Math.max(0,(e.fMoins||0)-df);
+  e.mPlus=(e.mPlus||0)+dm;
+  e.fPlus=(e.fPlus||0)+df;
+  const obs=document.getElementById('bc_o').value||'Basculement manuel -6→+6 mois';
+  const mvts=toArr(DATA.mouvements);
+  const date=new Date().toISOString().slice(0,10);
+  if(dm>0) mvts.push({id:nextId(mvts),date,tranche:'moins6',sexe:'M',qte:-dm,obs});
+  if(df>0) mvts.push({id:nextId(mvts),date,tranche:'moins6',sexe:'F',qte:-df,obs});
+  if(dm>0) mvts.push({id:nextId(mvts),date,tranche:'plus6',sexe:'M',qte:dm,obs});
+  if(df>0) mvts.push({id:nextId(mvts),date,tranche:'plus6',sexe:'F',qte:df,obs});
+  DATA.effectif=e;
+  save('effectif',e);
+  save('mouvements',mvts);
+  cm();
+}
 function declarerDeces(){
   if(!isAdmin) return;
   const naissances=toArr(DATA.naissances);
@@ -1164,4 +1273,3 @@ function toggleLang(){
 </script>
 </body>
 </html>
-
